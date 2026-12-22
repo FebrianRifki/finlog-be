@@ -256,5 +256,30 @@ class TransactionApiTest extends TestCase
             'id' => $trx->id,
         ]);
     }
-}
 
+    public function test_optional_expense_details_and_totals(): void
+    {
+        $this->actingAs(User::factory()->create(), 'sanctum');
+        $expense = ['name' => 'Minimarket', 'type' => 'expense', 'transaction_date' => '2026-12-21'];
+        $items = [
+            ['name' => 'Air', 'quantity' => 1, 'unit_price' => 3000],
+            ['name' => 'Chips', 'quantity' => 1, 'unit_price' => 7000],
+        ];
+        $id = $this->postJson('/api/transactions', $expense + ['description' => 'Bekal', 'items' => $items])
+            ->assertCreated()->assertJsonPath('data.amount', 10000)->json('data.id');
+        $url = "/api/transactions/$id";
+        $this->getJson('/api/transactions')->assertJsonPath('data.0.items.1.name', 'Chips');
+        $this->getJson($url)->assertJsonPath('data.description', 'Bekal');
+        $this->patchJson($url, ['amount' => 1])->assertStatus(422);
+        $this->patchJson($url, ['description' => null])->assertJsonCount(2, 'data.items')->assertJsonPath('data.description', null);
+        $items[0]['quantity'] = 2;
+        $this->patchJson($url, ['items' => $items, 'amount' => 1])->assertJsonPath('data.amount', 13000);
+        $this->patchJson($url, ['items' => []])->assertJsonPath('data.items', [])->assertJsonPath('data.amount', 13000);
+        $this->assertDatabaseCount('transaction_items', 0);
+        $this->postJson('/api/transactions', $expense + ['amount' => 5])->assertCreated()->assertJsonPath('data.items', []);
+        $this->postJson('/api/transactions', $expense)->assertStatus(422);
+        $this->patchJson($url, ['type' => 'income', 'items' => $items])->assertStatus(422);
+        $items[0]['quantity'] = 0;
+        $this->patchJson($url, ['items' => $items])->assertStatus(422);
+    }
+}

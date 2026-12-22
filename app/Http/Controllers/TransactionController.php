@@ -2,11 +2,13 @@
 
 namespace App\Http\Controllers;
 
-use App\Models\BudgetAllocation;
+use App\Models\MonthlyBudget;
 use App\Models\Transaction;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 
@@ -21,6 +23,7 @@ class TransactionController extends Controller
             $query = Transaction::with([
                 'budgetAllocation.allocationItem.category',
                 'budgetAllocation.monthlyBudget',
+                'items',
             ])->where('user_id', auth()->id());
 
             if ($request->filled('type')) {
@@ -60,57 +63,77 @@ class TransactionController extends Controller
     public function store(Request $request): JsonResponse
     {
         try {
-            $userId = auth()->id();
+            $transaction = new Transaction();
+            $transaction->user_id = auth()->id();
 
-            $validator = Validator::make($request->all(), [
-                'name'                 => 'required|string|max:255',
-                'type'                 => 'required|in:expense,income',
-                'amount'               => 'required|numeric|min:0',
-                'transaction_date'     => 'required|date',
-                'budget_allocation_id' => [
-                    'nullable',
-                    'integer',
-                    Rule::exists('budget_allocations', 'id')->whereNull('deleted_at'),
-                ],
-            ]);
-
-            if ($validator->fails()) {
-                return $this->errorResponse('Validation failed', 422, $validator->errors());
-            }
-
-            // If budget_allocation_id is provided, verify it belongs to the authenticated user
-            if ($request->filled('budget_allocation_id')) {
-                $allocationBelongsToUser = BudgetAllocation::where('id', $request->budget_allocation_id)
-                    ->whereHas('monthlyBudget', function ($query) use ($userId) {
-                        $query->where('user_id', $userId);
-                    })
-                    ->exists();
-
-                if (!$allocationBelongsToUser) {
-                    return $this->errorResponse('Validation failed', 422, [
-                        'budget_allocation_id' => ['The selected budget allocation does not belong to you.'],
-                    ]);
-                }
-            }
-
-            $transaction = Transaction::create([
-                'user_id'              => $userId,
-                'budget_allocation_id' => $request->budget_allocation_id,
-                'name'                 => $request->name,
-                'type'                 => $request->type,
-                'amount'               => $request->amount,
-                'transaction_date'     => $request->transaction_date,
-            ]);
-
-            $transaction->load([
-                'budgetAllocation.allocationItem.category',
-                'budgetAllocation.monthlyBudget',
-            ]);
-
-            return $this->successResponse('Transaction created successfully', $transaction, 201);
+            return DB::transaction(fn (): JsonResponse => $this->saveTransaction($request, $transaction));
         } catch (\Throwable $e) {
             return $this->errorResponse('Failed to create transaction', 500, $e->getMessage());
         }
+    }
+
+    private function saveTransaction(Request $request, Transaction $transaction): JsonResponse
+    {
+        $creating = ! $transaction->exists;
+        $required = $creating ? 'required' : 'sometimes|required';
+        $type = $request->input('type', $transaction->type);
+        $validator = Validator::make($request->all(), [
+            'name' => "$required|string|max:255",
+            'description' => 'nullable|string|max:5000',
+            'type' => "$required|in:expense,income",
+            'amount' => $creating ? 'required_without:items|numeric|min:0' : 'sometimes|required|numeric|min:0',
+            'transaction_date' => "$required|date",
+            'budget_allocation_id' => [
+                'nullable',
+                'integer',
+                Rule::exists('budget_allocations', 'id')->whereNull('deleted_at')
+                    ->where(fn (Builder $query): Builder => $query->whereIn(
+                        'monthly_budget_id', MonthlyBudget::select('id')->where('user_id', auth()->id())
+                    )),
+            ],
+            'items' => ['nullable', 'array', 'list', Rule::prohibitedIf($type !== 'expense')],
+            'items.*' => 'array:name,quantity,unit_price',
+            'items.*.name' => 'required|string|max:255',
+            'items.*.quantity' => 'required|integer|min:1|max:4294967295',
+            'items.*.unit_price' => 'required|integer|min:0',
+        ]);
+
+        if ($validator->fails()) {
+            return $this->errorResponse('Validation failed', 422, $validator->errors());
+        }
+
+        $data = $validator->validated();
+        $replaceItems = array_key_exists('items', $data) || $type === 'income';
+        $items = $data['items'] ?? [];
+        unset($data['items']);
+
+        if ($items !== []) {
+            $total = 0;
+            foreach ($items as $item) {
+                $total += $item['quantity'] * $item['unit_price'];
+            }
+            if (! is_int($total)) {
+                return $this->errorResponse('Validation failed', 422, ['items' => ['Total terlalu besar.']]);
+            }
+            $data['amount'] = $total;
+        } elseif (! $replaceItems && ! $creating && isset($data['amount'])
+            && $data['amount'] != $transaction->amount && $transaction->items()->exists()) {
+            return $this->errorResponse('Validation failed', 422, ['amount' => ['Ubah rincian untuk mengubah jumlah.']]);
+        }
+
+        $transaction->fill($data)->save();
+        if ($replaceItems) {
+            if (! $creating) {
+                $transaction->items()->delete();
+            }
+            $transaction->items()->createMany($items);
+        }
+
+        $transaction->load(['budgetAllocation.allocationItem.category', 'budgetAllocation.monthlyBudget', 'items']);
+
+        return $creating
+            ? $this->successResponse('Transaction created successfully', $transaction, 201)
+            : $this->successResponse('Transaction updated successfully', $transaction);
     }
 
     /**
@@ -122,6 +145,7 @@ class TransactionController extends Controller
             $transaction = Transaction::with([
                 'budgetAllocation.allocationItem.category',
                 'budgetAllocation.monthlyBudget',
+                'items',
             ])->where('user_id', auth()->id())
                 ->findOrFail($id);
 
@@ -139,53 +163,11 @@ class TransactionController extends Controller
     public function update(Request $request, string $id): JsonResponse
     {
         try {
-            $userId = auth()->id();
-            $transaction = Transaction::where('user_id', $userId)->findOrFail($id);
+            return DB::transaction(function () use ($request, $id): JsonResponse {
+                $transaction = Transaction::where('user_id', auth()->id())->lockForUpdate()->findOrFail($id);
 
-            $validator = Validator::make($request->all(), [
-                'name'                 => 'sometimes|required|string|max:255',
-                'type'                 => 'sometimes|required|in:expense,income',
-                'amount'               => 'sometimes|required|numeric|min:0',
-                'transaction_date'     => 'sometimes|required|date',
-                'budget_allocation_id' => [
-                    'nullable',
-                    'integer',
-                    Rule::exists('budget_allocations', 'id')->whereNull('deleted_at'),
-                ],
-            ]);
-
-            if ($validator->fails()) {
-                return $this->errorResponse('Validation failed', 422, $validator->errors());
-            }
-
-            if ($request->has('budget_allocation_id') && $request->filled('budget_allocation_id')) {
-                $allocationBelongsToUser = BudgetAllocation::where('id', $request->budget_allocation_id)
-                    ->whereHas('monthlyBudget', function ($query) use ($userId) {
-                        $query->where('user_id', $userId);
-                    })
-                    ->exists();
-
-                if (!$allocationBelongsToUser) {
-                    return $this->errorResponse('Validation failed', 422, [
-                        'budget_allocation_id' => ['The selected budget allocation does not belong to you.'],
-                    ]);
-                }
-            }
-
-            $transaction->update($request->only([
-                'name',
-                'type',
-                'amount',
-                'transaction_date',
-                'budget_allocation_id',
-            ]));
-
-            $transaction->load([
-                'budgetAllocation.allocationItem.category',
-                'budgetAllocation.monthlyBudget',
-            ]);
-
-            return $this->successResponse('Transaction updated successfully', $transaction);
+                return $this->saveTransaction($request, $transaction);
+            });
         } catch (ModelNotFoundException $e) {
             return $this->errorResponse('Transaction not found', 404);
         } catch (\Throwable $e) {

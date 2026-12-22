@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Transaction extends Model
@@ -14,6 +15,7 @@ class Transaction extends Model
         'user_id',
         'budget_allocation_id',
         'name',
+        'description',
         'type',
         'amount',
         'transaction_date',
@@ -30,6 +32,11 @@ class Transaction extends Model
             'transaction_date' => 'date',
             'amount' => 'integer',
         ];
+    }
+
+    public function items(): HasMany
+    {
+        return $this->hasMany(TransactionItem::class)->orderBy('id');
     }
 
     public function user(): BelongsTo
