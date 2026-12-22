@@ -69,6 +69,32 @@ class AuthApiTest extends TestCase
             ]);
     }
 
+    public function test_login_accepts_full_name_or_email(): void
+    {
+        $user = User::factory()->create(['name' => 'Jane Doe', 'email' => 'jane@example.com']);
+
+        foreach (['  JANE Doe  ', 'JANE@example.com'] as $login) {
+            $this->postJson('/api/login', ['login' => $login, 'password' => 'password'])
+                ->assertOk()->assertJsonPath('user.id', $user->id)->assertJsonStructure(['access_token']);
+        }
+    }
+
+    public function test_ambiguous_names_require_email_and_invalid_logins_issue_no_token(): void
+    {
+        $user = User::factory()->create(['name' => 'Jane Doe']);
+        User::factory()->create(['name' => 'jane doe']);
+        User::factory()->create(['name' => $user->email]);
+
+        foreach (['Jane Doe', 'Jane', 'Unknown'] as $login) {
+            $this->postJson('/api/login', ['login' => $login, 'password' => 'password'])
+                ->assertUnauthorized()->assertJsonPath('message', 'Invalid login credentials');
+        }
+        $this->postJson('/api/login', ['login' => ' ', 'password' => 'password'])->assertUnprocessable();
+        $this->assertDatabaseCount('personal_access_tokens', 0);
+        $this->postJson('/api/login', ['login' => $user->email, 'password' => 'password'])
+            ->assertOk()->assertJsonPath('user.id', $user->id);
+    }
+
     public function test_user_cannot_login_with_incorrect_password(): void
     {
         User::factory()->create([

@@ -41,7 +41,16 @@ class AuthController extends Controller
      */
     public function login(LoginRequest $request): JsonResponse
     {
-        $credentials = $request->validated();
+        $data = $request->validated();
+        $login = mb_strtolower($data['login'] ?? $data['email']);
+        $credentials = ['password' => $data['password']];
+
+        if (str_contains($login, '@')) {
+            $credentials['email'] = $login;
+        } else {
+            $matches = User::whereRaw('LOWER(name) = ?', [$login])->limit(2)->pluck('id');
+            $credentials['id'] = $matches->count() === 1 ? $matches->first() : null;
+        }
 
         if (! Auth::attempt($credentials)) {
             return response()->json([
@@ -49,7 +58,7 @@ class AuthController extends Controller
             ], 401);
         }
 
-        $user = User::where('email', $credentials['email'])->firstOrFail();
+        $user = Auth::user();
 
         $token = $user->createToken('auth_token')->plainTextToken;
 
