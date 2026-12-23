@@ -86,7 +86,7 @@ class TransactionController extends Controller
             'budget_allocation_id' => [
                 'nullable',
                 'integer',
-                Rule::exists('budget_allocations', 'id')->whereNull('deleted_at')
+                Rule::exists('budget_allocations', 'id')->whereNull('deleted_at')->whereNull('converted_at')
                     ->where(fn (Builder $query): Builder => $query->whereIn(
                         'monthly_budget_id', MonthlyBudget::select('id')->where('user_id', auth()->id())
                     )),

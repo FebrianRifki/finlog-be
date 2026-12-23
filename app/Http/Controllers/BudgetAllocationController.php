@@ -19,7 +19,7 @@ class BudgetAllocationController extends Controller
     public function index(Request $request): JsonResponse
     {
         try {
-            $query = BudgetAllocation::with([
+            $query = BudgetAllocation::whereNull('converted_at')->with([
                 'monthlyBudget',
                 'allocationItem.category',
             ])->whereHas('monthlyBudget', function ($query) {
@@ -118,7 +118,7 @@ class BudgetAllocationController extends Controller
     public function show(string $id): JsonResponse
     {
         try {
-            $budgetAllocation = BudgetAllocation::with([
+            $budgetAllocation = BudgetAllocation::whereNull('converted_at')->with([
                 'monthlyBudget',
                 'allocationItem.category',
                 'transactions',
@@ -142,7 +142,7 @@ class BudgetAllocationController extends Controller
         try {
             $userId = auth()->id();
 
-            $budgetAllocation = BudgetAllocation::whereHas('monthlyBudget', function ($query) use ($userId) {
+            $budgetAllocation = BudgetAllocation::whereNull('converted_at')->whereHas('monthlyBudget', function ($query) use ($userId) {
                 $query->where('user_id', $userId);
             })->findOrFail($id);
 
@@ -219,7 +219,7 @@ class BudgetAllocationController extends Controller
     public function destroy(string $id): JsonResponse
     {
         try {
-            $budgetAllocation = BudgetAllocation::whereHas('monthlyBudget', function ($query) {
+            $budgetAllocation = BudgetAllocation::whereNull('converted_at')->whereHas('monthlyBudget', function ($query) {
                 $query->where('user_id', auth()->id());
             })->findOrFail($id);
 

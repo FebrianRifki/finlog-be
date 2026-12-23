@@ -23,6 +23,6 @@ class AllocationItem extends Model
 
     public function budgetAllocations(): HasMany
     {
-        return $this->hasMany(BudgetAllocation::class);
+        return $this->hasMany(BudgetAllocation::class)->whereNull('converted_at');
     }
 }
